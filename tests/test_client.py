@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import time
+import warnings
 import zlib
 from typing import Any
 
@@ -205,6 +206,26 @@ def test_an_expired_token_is_renewed_once():
     assert len([r for r in session.requests if r[0] == "POST"]) == 2
 
 
+@pytest.mark.parametrize("status", [503, 429])
+def test_a_token_refused_for_now_is_asked_again_before_the_old_one_is_used(status):
+    """A poll that starts with the dead token gets a 401, hence spends a
+    failed-login try: a busy server ended up locking the client out for good."""
+    session = _FakeSession(password="s3cret")
+    conn = _connection(session, "s3cret")
+    conn.get_json("/status")
+    session.expired = True
+    session.token_status = status
+    with pytest.raises(RemoteError, match=f"HTTP {status}"):
+        conn.get_json("/status")
+    session.token_status = None
+    session.requests.clear()
+    assert conn.get_json("/status")["version"] == "5"
+    assert [(method, url) for method, url, _ in session.requests] == [
+        ("POST", "http://srv:61208/api/5/token"),
+        ("GET", "http://srv:61208/status"),
+    ]
+
+
 def test_a_network_failure_is_a_remote_error():
     session = _FakeSession()
     session.down = True
@@ -308,6 +329,18 @@ def test_plain_http_with_credentials_to_a_remote_host_warns(caplog):
         RemoteConnection("http://localhost:61208", password="x")
         RemoteConnection("https://10.0.0.5:61208", password="x")
     assert caplog.text.count("plain HTTP") == 1
+
+
+def test_ssl_verify_false_keeps_the_urllib3_warning_off_the_terminal():
+    """urllib3 warns on every unverified request: each one would scroll the curses screen."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        RemoteConnection("https://10.0.0.5:61208")
+        warnings.warn("unverified", urllib3.exceptions.InsecureRequestWarning, stacklevel=1)
+        assert len(caught) == 1
+        RemoteConnection("https://10.0.0.5:61208", verify=False)
+        warnings.warn("unverified", urllib3.exceptions.InsecureRequestWarning, stacklevel=1)
+        assert len(caught) == 1
 
 
 # ------------------------------------------------------------------ source

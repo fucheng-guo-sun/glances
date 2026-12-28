@@ -202,3 +202,50 @@ def test_virsh_extra_option_is_inserted_after_binary():
     ext = VmExtension('-c qemu:///system')
     assert ext._virsh_cmd('domstats', 'vm1') == [VIRSH_PATH, '-c', 'qemu:///system', 'domstats', 'vm1']
     assert VmExtension()._virsh_cmd('list') == [VIRSH_PATH, 'list']
+
+
+def test_update_stats_keeps_equals_sign_in_value():
+    """A disk path with '=' must not break the stats of the domain (and hide all the VMs)."""
+    stdout = (
+        b"Domain: 'web'\n"
+        b'  vcpu.current=2\n'
+        b'  block.0.name=vda\n'
+        b'  block.0.path=/var/lib/libvirt/images/env=prod.qcow2\n'
+        b'  block.0.rd.reqs=42\n'
+        b'\n'
+    )
+    with patch('glances.plugins.vms.engines.virsh.subprocess_run') as mock_run:
+        mock_run.return_value = type('R', (), {'returncode': 0, 'stdout': stdout, 'stderr': b''})()
+        stats = _make_extension().update_stats('web')
+
+    assert stats == {
+        'vcpu.current': '2',
+        'block.0.name': 'vda',
+        'block.0.path': '/var/lib/libvirt/images/env=prod.qcow2',
+        'block.0.rd.reqs': '42',
+    }
+
+
+def test_vms_are_listed_when_the_system_language_is_not_english(tmp_path, monkeypatch):
+    """virsh translates the VM states: 'running' is 'laufend' in German (and all the VMs were hidden)."""
+    virsh = tmp_path / 'virsh'
+    # Like gettext: LANGUAGE is only ignored in the C locale
+    virsh.write_text(
+        """#!/bin/sh
+[ "$1" = list ] || exit 0
+case "$LC_ALL/$LANGUAGE" in
+    C/*|C.*/) state=running ;;
+    *) state=laufend ;;
+esac
+printf ' Id   Name   State\\n----------------------\\n 1    web    %s\\n\\n' "$state"
+"""
+    )
+    virsh.chmod(0o755)
+    monkeypatch.setenv('LC_ALL', 'de_DE.UTF-8')
+    monkeypatch.setenv('LANGUAGE', 'de')
+    monkeypatch.setattr('glances.plugins.vms.engines.virsh.VIRSH_PATH', str(virsh))
+    monkeypatch.setattr('glances.plugins.vms.engines.virsh.import_virsh_error_tag', False)
+
+    _, vms = _make_extension().update(all_tag=False)
+
+    assert [(vm['name'], vm['status']) for vm in vms] == [('web', 'running')]

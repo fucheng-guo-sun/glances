@@ -124,6 +124,9 @@ class RemoteConnection:
         self._timeout = timeout
         self._session = requests.Session()
         self._session.verify = verify
+        if verify is False:
+            # urllib3 warns on every request, on the terminal: over the screen curses draws.
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         # A discovered server is untrusted: following its redirects would let it
         # pick the URL requested, past `zeroconf._is_routable` (GHSA-jrpw-qg6j-vqv3).
         self._follow_redirects = follow_redirects
@@ -164,6 +167,9 @@ class RemoteConnection:
         elif response.status_code == 401:
             raise AuthError(f"{self.base_url} refused the username or password")
         else:
+            # Busy (503) or limited (429): credentials first next time too. A GET
+            # with the old token would spend a failed-login try on every poll.
+            self._auth_checked = False
             raise RemoteError(f"{url} answered HTTP {response.status_code}")
 
     def _refuse_redirect(self, response: Any, url: str) -> None:

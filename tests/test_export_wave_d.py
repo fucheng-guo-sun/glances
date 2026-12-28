@@ -18,9 +18,12 @@ text. DuckDB is also exercised for real when it is installed.
 from __future__ import annotations
 
 import asyncio
+import calendar
 import importlib
 import sys
+import time
 from collections import namedtuple
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -396,6 +399,21 @@ def test_duckdb_binds_every_value_and_quotes_every_identifier(monkeypatch):
     assert all(text.endswith("VALUES (?, ?, ?, ?, ?, ?, ?);") for text in texts if '"fakecollection" VALUES' in text)
 
 
+def test_duckdb_time_is_in_utc(monkeypatch):
+    # DuckDB takes a naive datetime for UTC when it fills the TIMETZ column.
+    _fake_duckdb(monkeypatch)
+    from glances.exports.glances_duckdb.export import Export
+
+    config = make_config({"duckdb": {"database": ":memory:"}})
+    Export(config).update(plugins(config))
+    inserts = [rows for text, rows in _DuckConnection.instances[0].statements if text.startswith("INSERT INTO")]
+    times = [row[0] for rows in inserts for row in rows]
+    assert times
+    for stored in times:
+        assert stored.utcoffset() == timedelta(0)
+        assert abs(datetime.now(UTC) - stored) < timedelta(seconds=60)
+
+
 def test_duckdb_failing_write_is_one_warning_per_plugin(monkeypatch, caplog):
     _fake_duckdb(monkeypatch)
     from glances.exports.glances_duckdb.export import Export
@@ -678,6 +696,23 @@ def test_cassandra_binds_every_value(monkeypatch):
     assert inserts["fakescalar"][2] == {"total": 12.5, "history_size": 28800.0}, "numbers only, as floats"
     assert inserts["fakecollection"][2][f"{HOSTILE_NAME}.rx"] == 20.0
     assert inserts["fakecollection"][1] == "uuid"
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset()")
+def test_cassandra_time_is_utc_whatever_the_local_timezone(monkeypatch):
+    _fake_cassandra(monkeypatch)
+    # How the driver reads the datetime it is given
+    fake_module(monkeypatch, "cassandra.util", uuid_from_time=lambda when: calendar.timegm(when.utctimetuple()))
+    from glances.exports.glances_cassandra.export import Export
+
+    config = make_config({"cassandra": CASSANDRA})
+    with monkeypatch.context() as m:
+        m.setenv("TZ", "UTC-9")
+        time.tzset()
+        Export(config).update(plugins(config))
+    time.tzset()
+    stamp = next(params[1] for _, params in _Cluster.instances[0].session.statements if params)
+    assert abs(time.time() - stamp) < 300
 
 
 @pytest.mark.parametrize(

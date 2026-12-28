@@ -36,7 +36,7 @@ from typing import Any, ClassVar
 
 import psutil
 
-from glances.cpu_sampler import sampler
+from glances.cpu_sampler import busy_percent, sampler
 from glances.logger import logger
 from glances.plugins.fs.zfs import reclaimable_arc, zfs_enable, zfs_stats
 from glances.plugins.plugin.base import GlancesPluginBase
@@ -93,7 +93,9 @@ def _collect_sync() -> dict[str, Any]:
         out["cpu_log_core"] = log_core
         load15 = psutil.getloadavg()[2]
         out["load"] = round(load15 / log_core * 100.0, 1)
-    except (AttributeError, OSError, IndexError):
+    except (AttributeError, OSError, RuntimeError, IndexError):
+        # Windows raises RuntimeError when its performance counters are
+        # disabled (#2045).
         pass
 
     try:
@@ -309,13 +311,13 @@ class PluginModel(GlancesPluginBase[dict]):
 
         try:
             agg = await sampler.get_aggregate()
-            out["cpu"] = round(100.0 - float(agg.idle), 1)
+            out["cpu"] = busy_percent(agg)
         except (OSError, RuntimeError, AttributeError):
             pass
 
         try:
             cores = await sampler.get_per_core()
-            out["percpu"] = [{"cpu_number": i, "total": round(100.0 - float(c.idle), 1)} for i, c in enumerate(cores)]
+            out["percpu"] = [{"cpu_number": i, "total": busy_percent(c)} for i, c in enumerate(cores)]
         except (OSError, RuntimeError, AttributeError):
             pass
 

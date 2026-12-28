@@ -143,12 +143,10 @@ class PluginModel(GlancesPluginBase[list]):
                 logger.debug("containers plugin - LXD engine monitor disabled via configuration")
 
         # Static config surfaced to the renderer via metadata each cycle.
-        raw_disable = self.config.get(self.plugin_name, "disable_stats", "")
-        self._disable_stats: list[str] = (
-            [s.strip() for s in raw_disable.split(",") if s.strip()]
-            if isinstance(raw_disable, str)
-            else list(raw_disable or [])
-        )
+        raw_disable = self.config.get(self.plugin_name, "disable_stats", [])
+        if isinstance(raw_disable, str):
+            raw_disable = raw_disable.split(",")
+        self._disable_stats: list[str] = [s.strip().lower() for s in raw_disable or [] if s.strip()]
         try:
             self._max_name_size = int(self.config.get(self.plugin_name, "max_name_size", 20))
         except (TypeError, ValueError):
@@ -224,8 +222,9 @@ class PluginModel(GlancesPluginBase[list]):
 
     @staticmethod
     def _reconcile_memory(container: dict[str, Any]) -> None:
-        """Compute the three memory surfaces from the engine's nested
-        ``memory`` dict (design §6.1, three-surface decision):
+        """Compute the three memory surfaces from the engine's nested ``memory`` dict.
+
+        Design §6.1, three-surface decision:
 
         - ``memory_usage``          — LEFT UNTOUCHED (v4 export value set by
           the engine's ``generate_stats``). Feeds export / REST.
@@ -245,15 +244,17 @@ class PluginModel(GlancesPluginBase[list]):
 
     @staticmethod
     def _sort(stats: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Faithful reimplementation of v4 ``sort_docker_stats`` — sort by the
-        process engine's active sort key so containers track the process sort.
+        """Faithful reimplementation of v4 ``sort_docker_stats``.
+
+        Sorts by the process engine's active sort key so containers track the process sort.
 
         ``glances_processes.sort_key`` is read fresh every cycle (dynamic
         default preserved: ``auto`` resolves to cpu/mem per load before the
         getter returns — never hardcode a static key). The map resolves the
         dynamically-selected key to a container column; the fallback tuple is
         only the column mapping for genuinely unmapped keys, not a static
-        sort key."""
+        sort key.
+        """
         sort_by, sort_by_secondary = {
             "memory_percent": ("memory_usage", "cpu_percent"),
             "name": ("name", "cpu_percent"),

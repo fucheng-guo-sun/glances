@@ -65,7 +65,7 @@ from glances.config import GlancesConfig
 from glances.plugins.plugin import query as plugin_query
 from glances.plugins.plugin.query import PluginQueryError
 from glances.processes import glances_processes, sort_processes_stats_list
-from glances.security import check_basic, decode_basic
+from glances.security import PasswordCheckBusy, check_login, decode_basic
 from glances.theme import DEFAULT_THEME, webui_theme
 
 try:
@@ -295,17 +295,16 @@ def build_router() -> APIRouter:
 
         # The same decoder and check as the auth middleware: UTF-8, and no
         # short-circuit between the user name and the password.
-        credentials = decode_basic(request.headers.get("Authorization", ""))
-        if credentials is None:
+        authorization = request.headers.get("Authorization", "")
+        if decode_basic(authorization) is None:
             raise HTTPException(
                 status_code=401,
                 detail="Authentication required",
                 headers={"WWW-Authenticate": 'Basic realm="Glances"'},
             )
 
-        user, password = credentials
-        expected_user = config.get("outputs", "username", "glances")
-        if not await check_basic(user, password, expected_user, password_hash):
+        user = config.get("outputs", "username", "glances")
+        if not await _check_login(request, authorization, user, password_hash):
             raise HTTPException(
                 status_code=401,
                 detail="Invalid credentials",
@@ -440,6 +439,16 @@ def _plugins(request: Request) -> dict[str, Any]:
     return plugins
 
 
+async def _check_login(request: Request, authorization: str, username: str, password_hash: str) -> bool:
+    """`security.check_login`, with a 503 when too many password checks are pending."""
+    try:
+        return await check_login(authorization, request.app.state.known_credentials, username, password_hash)
+    except PasswordCheckBusy as exc:
+        raise HTTPException(
+            status_code=503, detail="Too many logins in progress", headers={"Retry-After": "1"}
+        ) from exc
+
+
 async def _all_info(request: Request) -> dict[str, Any]:
     """Every registered plugin's schema, published or not (G9-5).
 
@@ -450,8 +459,9 @@ async def _all_info(request: Request) -> dict[str, Any]:
 
 
 async def _alert_incidents(request: Request) -> dict[str, Any]:
-    """The alert history collapsed into incidents — the same synthesis
-    the TUI's alert block paints (glances/alerts_incidents.py).
+    """The alert history collapsed into incidents.
+
+    The same synthesis the TUI's alert block paints (glances/alerts_incidents.py).
 
     Module-level rather than a closure inside `build_router()`, like
     `_all_info` above: that factory was already at ruff's complexity

@@ -227,3 +227,83 @@ def test_new_redirection_file_is_private(tmp_path):
     target = tmp_path / 'out.log'
     secure_popen(f'echo -n A > {target}')
     assert target.stat().st_mode & 0o777 == 0o600
+
+
+# ---------------------------------------------------------------------------
+# Tests – operators written within quotes are plain text
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'text',
+    ['cpu > 90', 'a >> b', 'a | b', 'a && b', 'a > b > c'],
+)
+@pytest.mark.parametrize('quote', ['"', "'"])
+def test_a_quoted_operator_is_not_interpreted(text, quote, tmp_path, monkeypatch):
+    """`notify-send "cpu > 90"` wrote to a file named `90"` instead of notifying."""
+    monkeypatch.chdir(tmp_path)
+    assert secure_popen(f'echo -n {quote}{text}{quote}') == text
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_quoted_operator_does_not_hide_the_real_ones(tmp_path):
+    target = tmp_path / 'out.log'
+    secure_popen(f'echo -n "a > b" > {target}')
+    secure_popen(f'echo -n " >> c" >> {target}')
+    assert target.read_text() == 'a > b >> c'
+    assert secure_popen('echo -n "a && b" && echo -n "c | d"') == 'a && bc | d'
+    assert secure_popen('echo "a | b" | grep "a | b"') == 'a | b\n'
+
+
+def test_an_unpaired_quote_does_not_hide_an_operator(tmp_path):
+    target = tmp_path / 'out.log'
+    secure_popen(f"echo -n it's full > {target}")
+    assert target.read_text() == "it's full"
+
+
+# ---------------------------------------------------------------------------
+# Tests: a quoted string is a part of the argument it touches
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('args', 'expected'),
+    [
+        ('--title="CPU high" now', '[--title=CPU high][now]'),
+        ("--title='CPU high' now", '[--title=CPU high][now]'),
+        ('-H"X-Level: critical"', '[-HX-Level: critical]'),
+        ('"disk "full', '[disk full]'),
+        ('"a b"\' c d\'', '[a b c d]'),
+        ('--title="" now', '[--title=][now]'),
+        ('"" now', '[][now]'),
+    ],
+)
+def test_arguments_are_split_like_in_a_shell(args, expected):
+    """`--title="CPU high"` was split into `--title=` and `CPU high`."""
+    assert secure_popen(f'printf [%s] {args}') == expected
+
+
+def test_an_unpaired_quote_is_kept():
+    assert secure_popen('printf [%s] " it\'s') == '["][it\'s]'
+
+
+def test_a_rendered_value_stays_in_the_argument_it_touches():
+    value = 'a" b \'c'
+    assert secure_popen('printf [%s] --title="{{v}}" now', render=lambda arg: arg.replace('{{v}}', value)) == (
+        f'[--title={value}][now]'
+    )
+
+
+@pytest.mark.parametrize('operator', ['>', '>>'])
+@pytest.mark.parametrize('quote', ['"', "'"])
+def test_a_quoted_redirection_target_is_unquoted(operator, quote, tmp_path):
+    """`> "/tmp/my file"` opened a path that contained the quotes themselves."""
+    target = tmp_path / 'my file.txt'
+    assert secure_popen(f'echo -n HI {operator} {quote}{target}{quote}') == 'HI'
+    assert target.read_text() == 'HI'
+
+
+def test_quotes_in_a_rendered_redirection_target_are_kept(tmp_path):
+    """Only the quotes written in the template are removed, not those of a value."""
+    secure_popen(f'echo -n HI > "{tmp_path}/{{{{v}}}}.log"', render=lambda arg: arg.replace('{{v}}', '"x"'))
+    assert os.listdir(tmp_path) == ['"x".log']

@@ -108,8 +108,8 @@ Within ``/etc/glances/actions.d/fs-critical.py``:
     from requests import get
 
     fs_alert = open('/var/log/glances/fs.alert', 'r').readline().strip().split(' ')
-    device = fs_alert[0]
-    percent = fs_alert[1]
+    device = fs_alert[1]
+    percent = fs_alert[2]
     system = subprocess.check_output(['uname', '-rn']).decode('utf-8').strip()
     ip = get('https://api.ipify.org').text
 
@@ -151,6 +151,10 @@ A few rules keep a command safe when the values come from monitored data
 - A value always lands in exactly one argument of the command, whatever it
   contains, but a value starting with ``-`` is still read as an option by the
   command: write ``ls -- {{{name}}}``.
+- An operator within single or double quotes is plain text:
+  ``notify-send "cpu > 90"`` is not a redirection.
+- A quoted string is a part of the argument it touches, as in a shell:
+  ``--title="CPU high"`` is one argument.
 - One redirection per command, either ``>`` (truncate) or ``>>`` (append).
   Write the file in a folder owned by the user running Glances
   (``/var/log/glances`` in the examples), never in a shared folder such as

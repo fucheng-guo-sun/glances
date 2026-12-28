@@ -78,6 +78,7 @@ async def test_grab_stats_shape(store, config, monkeypatch):
 
     class _Sample:
         idle = 80.0
+        iowait = 5.0
 
     class _FakeSampler:
         cpu_count = 4
@@ -107,12 +108,12 @@ async def test_grab_stats_shape(store, config, monkeypatch):
     )
 
     stats = await p._grab_stats()
-    assert stats["cpu"] == 20.0  # 100 - idle(80)
+    assert stats["cpu"] == 15.0  # 100 - idle(80) - iowait(5)
     assert stats["mem"] == 42.0
     assert stats["swap"] == 10.0
     assert stats["load"] == 25.0
     assert isinstance(stats["percpu"], list) and len(stats["percpu"]) == 2
-    assert stats["percpu"][0] == {"cpu_number": 0, "total": 20.0}
+    assert stats["percpu"][0] == {"cpu_number": 0, "total": 15.0}
     assert stats["cpu_name"] == "Test CPU"
 
 
@@ -192,6 +193,21 @@ def test_collect_sync_keeps_other_metrics_when_cpu_freq_fails(monkeypatch):
     assert "cpu_name" in out
     assert "mem" in out
     assert "cpu_hz" not in out
+
+
+def test_collect_sync_keeps_other_metrics_when_getloadavg_fails(monkeypatch):
+    """A getloadavg() RuntimeError (Windows performance counters disabled) keeps the other metrics."""
+    # nicolargo/glances#2045
+    import glances.plugins.quicklook.model as mod
+
+    def _boom():
+        raise RuntimeError("PdhAddEnglishCounterW failed. Performance counters may be disabled.")
+
+    monkeypatch.setattr(mod.psutil, "getloadavg", _boom)
+    out = _collect_sync()
+    assert "cpu_name" in out
+    assert "mem" in out
+    assert "load" not in out
 
 
 def test_collect_sync_load_is_load15_per_core_percent(monkeypatch):

@@ -14,7 +14,7 @@ from __future__ import annotations
 import importlib.util
 import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
 
@@ -253,10 +253,21 @@ def test_stop_one_raising_monitor_does_not_block_others(store_with, config_with)
     assert good.stopped
 
 
-def test_metadata_carries_disable_stats_and_max_name_size(store_with, config_with):
-    p = PluginModel(store_with(), config_with({"containers": {"disable_stats": "command", "max_name_size": "12"}}))
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("command", ["command"]),
+        ("Command", ["command"]),
+        (" , Command , networkIO , , MEM , ", ["command", "networkio", "mem"]),
+    ],
+)
+def test_metadata_carries_disable_stats_and_max_name_size(store_with, config_with, raw, expected):
+    # Blank *_urls keep this metadata test independent of live container engines.
+    section = {"docker_urls": "", "podman_urls": "", "lxd_urls": "", "disable_stats": raw, "max_name_size": "12"}
+    p = _mk(store_with, config_with, section)
     p._add_metadata()
-    assert "command" in p._metadata["disable_stats"]
+    assert p.monitors == []
+    assert p._metadata["disable_stats"] == expected
     assert p._metadata["max_name_size"] == 12
 
 
@@ -482,6 +493,16 @@ def test_podman_started_at_is_none_when_not_running():
     assert stats["started_at"] is None
 
 
+def test_podman_container_never_started_is_listed():
+    # `podman create`: StartedAt is the year 1, out of range for datetime west of UTC.
+    container = _podman_container("created")
+    container.attrs["StartedAt"] = -62135596800
+    stats = _podman_monitor().generate_stats(container)
+    assert stats["status"] == "created"
+    assert stats["started_at"] is None
+    assert stats["uptime"] is None
+
+
 @pytest.mark.parametrize("health", ["starting", "healthy", "unhealthy"])
 def test_podman_running_container_with_healthcheck_reports_health(health):
     stats = _podman_monitor(health).generate_stats(_podman_container("running"))
@@ -580,6 +601,35 @@ def test_configured_podman_sock_still_wins(store_with, config_with, monkeypatch)
     p = _mk(store_with, config_with, {"podman_sock": "unix:///srv/podman.sock"})
     monkeypatch.setattr(model_mod.os, "geteuid", lambda: 0, raising=False)
     assert p._podman_sock() == "unix:///srv/podman.sock"
+
+
+def test_podman_container_without_image_does_not_hide_the_others():
+    m = _podman_monitor()
+    m.ext_name, m.disable, m.client = "containers (Podman)", False, MagicMock()
+    m.pods_stats_fetcher = SimpleNamespace(activity_stats={})
+
+    def container(name, image, error=None):
+        c = _podman_container("running")
+        c.id = c.name = name
+        c.attrs["Image"] = image
+        if error:
+            type(c).image = PropertyMock(side_effect=error)
+        m.container_stats_fetchers[name] = m.container_stats_fetchers["c1"]
+        return c
+
+    # What podman-py raises for a container without image (podman run --rootfs, pod infra
+    # container), and for an image which lost its tag
+    rootfs = container("rootfs", "", Exception("Can't create Image from []"))
+    untagged = container("untagged", "localhost/app:1", OSError("404 Client Error: Not Found"))
+    web = container("web", "web:latest")
+    m.container_stats_fetchers.pop("c1")
+    m.client.containers.list.return_value = [rootfs, untagged, web]
+
+    _, stats = m.update(all_tag=False)
+    images = {"rootfs": "", "untagged": "localhost/app:1", "web": "web:latest"}
+    assert {s["name"]: s["image"] for s in stats} == images
+    # Cached: the failing API calls are not repeated on every refresh
+    assert m.image_cache == images
 
 
 @requires_docker_deps

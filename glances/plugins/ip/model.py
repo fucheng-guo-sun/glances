@@ -99,7 +99,8 @@ def _public_api_allowed(url: str, allow_internal: bool) -> bool:
     when a proxy is in use, and gives the early, explicit warning.
 
     Pure (no logging, no I/O beyond getaddrinfo) so it is unit-testable in
-    isolation. Fails closed on any resolution error.
+    isolation. A host that cannot be resolved raises `socket.gaierror`: the
+    caller issues no request, but it is not a forbidden address either.
     """
     if not url:
         return False
@@ -112,10 +113,7 @@ def _public_api_allowed(url: str, allow_internal: bool) -> bool:
     if not host:
         return False
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    try:
-        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
-    except socket.gaierror:
-        return False  # cannot resolve -> fail closed
+    infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     return all(_address_allowed(info[4][0]) for info in infos)
 
 
@@ -179,8 +177,7 @@ def _origin(url: str) -> tuple[str, str | None, int | None]:
 
 
 class _StripAuthRedirectHandler(HTTPRedirectHandler):
-    """Drop `Authorization` when a redirect leaves the configured origin, and
-    refuse a redirect to anything but http(s).
+    """Drop `Authorization` when a redirect leaves the configured origin, and refuse a redirect to anything but http(s).
 
     urllib copies every non-content header onto the redirected request, so
     `public_username` / `public_password` would otherwise reach any host
@@ -199,8 +196,11 @@ class _StripAuthRedirectHandler(HTTPRedirectHandler):
 
 
 def _build_opener(http_handler, https_handler):
-    """An opener that speaks http(s) only: `build_opener()` would also add the
-    FTP, file and data handlers, reachable through a redirect (B-14)."""
+    """An opener that speaks http(s) only.
+
+    `build_opener()` would also add the FTP, file and data handlers, reachable through a redirect
+    (B-14).
+    """
     opener = OpenerDirector()
     for handler in (
         ProxyHandler,
@@ -307,7 +307,13 @@ class PluginModel(GlancesPluginBase[dict]):
         network error or a reply that is not a JSON object keeps the last
         good cache (v4 parity).
         """
-        if not _public_api_allowed(self.public_api, self.allow_internal):
+        try:
+            allowed = _public_api_allowed(self.public_api, self.allow_internal)
+        except socket.gaierror as e:
+            # No network or no DNS right now: an outage, not a forbidden address.
+            logger.debug("IP plugin - cannot resolve the host of %s (%s)", self.public_api, e)
+            return self._public_cache
+        if not allowed:
             self._log_blocked()
             return {}
         headers = {}
